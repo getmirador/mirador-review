@@ -1,6 +1,6 @@
 # Code review for Mirador
 
-A [Mirador](https://github.com/sodre90/mirador) canvas plugin: code reviews and guided tours of the code flow, drawn on the canvas.
+A [Mirador](https://github.com/getmirador/mirador) canvas plugin: code reviews and guided tours of the code flow, drawn on the canvas.
 
 - `review` publishes a review of `base...head` in a checkout, like a pull request: a summary, a tour of the code flow, the diff from git and findings on its lines. The user keeps or drops each finding, rewords it, asks the agent about any lines, and posts the kept ones to the GitHub pull request, with answers to its existing conversations, as a pending review or submitted as a comment, an approval or a request for changes.
 - `update_review` changes parts of a review in place: findings, answers, the tour, the summary or the verdict.
@@ -8,7 +8,7 @@ A [Mirador](https://github.com/sodre90/mirador) canvas plugin: code reviews and 
 - Lines open in IntelliJ IDEA through its `idea` launcher; posting uses the GitHub CLI, `gh`.
 - *Open reviews* in Settings → Plugins → Code review sets whether reviews open full screen or beside the chat.
 
-Mirador installs it by itself at its first start, and it can be removed in Settings → Plugins like any plugin. To install it by hand, add `https://github.com/sodre90/mirador-review.git` there.
+Mirador installs it by itself at its first start, and it can be removed in Settings → Plugins like any plugin. To install it by hand, add `https://github.com/getmirador/mirador-review.git` there.
 
 ## Developing
 
