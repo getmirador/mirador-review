@@ -17,21 +17,59 @@ export type GitHubCli = (args: string[], body?: unknown) => Promise<unknown>;
 /** Where gh's installers put it, for hosts started without a login shell's PATH. */
 const GH_INSTALL_DIRECTORIES = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
 const GH_CHECK_TIMEOUT_MS = 10_000;
+/** Long enough for a slow GitHub Enterprise, short enough that Post doesn't seem stuck. */
+const GH_TIMEOUT_MS = 60_000;
 
 const ghSearchPath = () => [currentPath(), ...GH_INSTALL_DIRECTORIES].filter(Boolean).join(delimiter);
 
-export const ghCli: GitHubCli = async (args, body) => {
-  const executable = Bun.which("gh", { PATH: ghSearchPath() });
+export class GitHubNotAnswering extends Error {
+  constructor(timeoutMs: number) {
+    super(`GitHub didn't answer within ${timeoutMs / 1000} seconds.`);
+  }
+}
+
+class NotSent extends Error {
+  constructor() {
+    super("Not sent, as GitHub had stopped answering.");
+  }
+}
+
+export const ghCli: GitHubCli = (args, body) => runGh(args, body);
+
+export async function runGh(args: string[], body?: unknown, { searchPath = ghSearchPath(), timeoutMs = GH_TIMEOUT_MS } = {}): Promise<unknown> {
+  const executable = Bun.which("gh", { PATH: searchPath });
   if (!executable) throw new Error("The GitHub CLI (gh) is not installed: no gh on PATH or in its usual install directories.");
   const child = Bun.spawn([executable, ...args, ...(body === undefined ? [] : ["--input", "-"])], {
     stdin: body === undefined ? "ignore" : new Blob([JSON.stringify(body)]),
     stdout: "pipe",
     stderr: "pipe",
   });
-  const [output, errors, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  const answer = Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  let waiting: Timer | undefined;
+  const noAnswer = new Promise<never>((_, reject) => {
+    waiting = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new GitHubNotAnswering(timeoutMs));
+    }, timeoutMs);
+  });
+  const [output, errors, exitCode] = await Promise.race([answer, noAnswer]).finally(() => clearTimeout(waiting));
   if (exitCode !== 0) throw new Error(errors.trim() || output.trim() || `gh exited with ${exitCode}`);
   return output.trim() ? JSON.parse(output) : null;
-};
+}
+
+/** Posts with `gh`; once GitHub leaves one call unanswered, those after it fail at once rather than each waiting as long. */
+function givingUpOnceUnanswered(gh: GitHubCli): GitHubCli {
+  let unanswered = false;
+  return async (args, body) => {
+    if (unanswered) throw new NotSent();
+    try {
+      return await gh(args, body);
+    } catch (error) {
+      unanswered = error instanceof GitHubNotAnswering;
+      throw error;
+    }
+  };
+}
 
 /** What keeps gh from posting to this host, if anything; null too when gh takes too long to say. */
 export async function gitHubCliProblemOn(host: string, searchPath = ghSearchPath()): Promise<GitHubCliProblem | null> {
@@ -209,13 +247,14 @@ const answerPlace = ({ path, line }: ReviewAnswer) => (line === null ? path : `$
  */
 export async function postReview(
   review: Review,
-  gh: GitHubCli,
+  runsGh: GitHubCli,
   postAs: PostAs = "draft",
   body = "",
   onProgress?: OnPostProgress,
 ): Promise<PostOutcome> {
   const pr = review.pullRequest;
   if (!pr) throw new Error("This review is not of a pull request.");
+  const gh = givingUpOnceUnanswered(runsGh);
   const rest = (path: string) => gh(["api", "--hostname", pr.host, `repos/${pr.owner}/${pr.repo}/pulls/${pr.number}${path}`]);
   const graphQl = graphQlOn(pr.host, gh);
   const graphql = (query: string, input: object) => graphQl(query, { input });
@@ -225,6 +264,7 @@ export async function postReview(
   const total = findings.length + answers.length;
   let done = 0;
   let failed = 0;
+  const failures: unknown[] = [];
   let pendingUpdate: PostStepUpdate | undefined;
 
   const report = (stage: PostProgress["stage"], current?: { id: string; label: string }) => {
@@ -270,7 +310,8 @@ export async function postReview(
       done += 1;
       pendingUpdate = { finding: { id: finding.id, threadId } };
     } catch (error) {
-      const message = errorText(error);
+      failures.push(error);
+      const message = whyNotPosted(error);
       outcome.errors.set(finding.id, message);
       done += 1;
       failed += 1;
@@ -287,7 +328,8 @@ export async function postReview(
       url = data.addPullRequestReviewThreadReply.comment.url;
       outcome.answerUrls.set(answer.id, url);
     } catch (error) {
-      const message = errorText(error);
+      failures.push(error);
+      const message = whyNotPosted(error);
       outcome.errors.set(answer.id, message);
       done += 1;
       failed += 1;
@@ -307,7 +349,7 @@ export async function postReview(
       done += 1;
       pendingUpdate = { answer: { id: answer.id, url, resolved: true } };
     } catch (error) {
-      const message = `The answer is on your pending review, but the conversation was not resolved: ${errorText(error)}`;
+      const message = `The answer is on your pending review, but ${error instanceof GitHubNotAnswering ? "the conversation may not be resolved" : "the conversation was not resolved"}: ${errorText(error)}`;
       outcome.errors.set(answer.id, message);
       done += 1;
       failed += 1;
@@ -317,7 +359,12 @@ export async function postReview(
   if (postAs !== "draft") {
     const notPosted = [...outcome.errors.keys()].filter((id) => !outcome.answerUrls.has(id));
     if (notPosted.length > 0) {
-      outcome.submitFailure = "Some comments didn't go, so the review stays pending: fix or drop them and post again, or submit it on GitHub.";
+      const someUnanswered = failures.some((error) => error instanceof GitHubNotAnswering);
+      outcome.submitFailure = `${STILL_PENDING} ${
+        someUnanswered
+          ? "GitHub stopped answering, so some comments may be missing. Look at the pull request before you post them again, or submit it on GitHub."
+          : "Some comments didn't go, so the review stays pending: fix or drop them and post again, or submit it on GitHub."
+      }`;
     } else {
       report("submitting");
       await submit(pendingReview.id, postAs, body, outcome, graphql);
@@ -334,8 +381,19 @@ async function submit(reviewId: string, submitAs: SubmittedAs, body: string, out
     outcome.reviewUrl = data.submitPullRequestReview.pullRequestReview.url;
     outcome.submittedAs = submitAs;
   } catch (error) {
-    outcome.submitFailure = errorText(error);
+    outcome.submitFailure =
+      error instanceof GitHubNotAnswering
+        ? `${error.message} The review may be submitted or still pending: look at the pull request before you post again.`
+        : `${STILL_PENDING} ${errorText(error)}`;
   }
+}
+
+const STILL_PENDING = "The review is still pending, not submitted:";
+
+/** A comment GitHub never answered may be on the pull request, so it isn't called refused. */
+function whyNotPosted(error: unknown): string {
+  if (error instanceof GitHubNotAnswering) return `${error.message} It may have arrived all the same: look at the pull request before you post it again.`;
+  return error instanceof NotSent ? error.message : `GitHub refused it: ${errorText(error)}`;
 }
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));

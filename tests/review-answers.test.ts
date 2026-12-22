@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { PostProgress, Review, ReviewAnswer } from "../shared/review.ts";
 import { answersToConversations } from "../host/review/answers.ts";
 import { carryOverAnswerChoices } from "../host/review/carry-over.ts";
-import { conversationNamed, fetchConversations, parsePullRequestUrl, postReview, type GitHubCli, type PostStepUpdate } from "../host/review/github.ts";
+import { conversationNamed, fetchConversations, GitHubNotAnswering, parsePullRequestUrl, postReview, type GitHubCli, type PostStepUpdate } from "../host/review/github.ts";
 import { allOrEveryProblem, ReviewProblems, type ReviewRequest } from "../host/review/snapshot.ts";
 
 const PULL_REQUEST = "https://ghe.example.com/team/repo/pull/5";
@@ -189,9 +189,38 @@ describe("posting answers", () => {
     const { gh, mutations } = fakeGitHub({ reply: "PRRT_one", resolve: "PRRT_two" });
     const outcome = await postReview(reviewWith([answer("one", { resolve: true }), answer("two", { resolve: true })]), gh);
     expect(mutations.map(({ name }) => name)).toEqual(["addPullRequestReviewThreadReply", "addPullRequestReviewThreadReply", "resolveReviewThread"]);
-    expect(outcome.errors.get("one")).toBe("Thread is locked");
+    expect(outcome.errors.get("one")).toBe("GitHub refused it: Thread is locked");
     expect(outcome.answerUrls.has("two")).toBe(true);
     expect(outcome.errors.get("two")).toBe("The answer is on your pending review, but the conversation was not resolved: Not allowed");
+  });
+
+  /** A GitHub that takes everything, but stops answering at the first mutation with this name. */
+  function unansweredFrom(mutation: string) {
+    const { gh, mutations } = fakeGitHub();
+    const unanswering: GitHubCli = async (args, body) => {
+      const answered = await gh(args, body);
+      if (mutations.at(-1)?.name === mutation) throw new GitHubNotAnswering(60_000);
+      return answered;
+    };
+    return { gh: unanswering, mutations };
+  }
+
+  test("stops posting once GitHub leaves a reply unanswered, saying that one may have arrived", async () => {
+    const { gh, mutations } = unansweredFrom("addPullRequestReviewThreadReply");
+    const outcome = await postReview(reviewWith([answer("one"), answer("two")]), gh, "comment");
+    expect(mutations).toHaveLength(1);
+    expect(outcome.errors.get("one")).toBe("GitHub didn't answer within 60 seconds. It may have arrived all the same: look at the pull request before you post it again.");
+    expect(outcome.errors.get("two")).toBe("Not sent, as GitHub had stopped answering.");
+    expect(outcome.submitFailure).toBe("The review is still pending, not submitted: GitHub stopped answering, so some comments may be missing. Look at the pull request before you post them again, or submit it on GitHub.");
+    expect(outcome.submittedAs).toBeUndefined();
+  });
+
+  test("a resolving or a submit GitHub leaves unanswered isn't called refused, as it may have gone through", async () => {
+    const resolving = await postReview(reviewWith([answer("one", { resolve: true })]), unansweredFrom("resolveReviewThread").gh, "comment");
+    expect(resolving.errors.get("one")).toBe("The answer is on your pending review, but the conversation may not be resolved: GitHub didn't answer within 60 seconds.");
+    expect(resolving.submitFailure).toBe("The review is still pending, not submitted: Not sent, as GitHub had stopped answering.");
+    const submitting = await postReview(reviewWith([answer("one")]), unansweredFrom("submitPullRequestReview").gh, "comment");
+    expect(submitting.submitFailure).toBe("GitHub didn't answer within 60 seconds. The review may be submitted or still pending: look at the pull request before you post again.");
   });
 
   test("submits the review when every reply went, even one whose conversation could not be resolved", async () => {

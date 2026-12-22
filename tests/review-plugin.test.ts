@@ -580,7 +580,7 @@ describe("the review plugin: reviews", () => {
       pullRequest.head = headCommit;
       pullRequest.refuseSubmit = "Can not approve your own pull request";
       await post({ as: "approve", body: "" });
-      expect(review().submitFailure).toBe("Can not approve your own pull request");
+      expect(review().submitFailure).toBe("The review is still pending, not submitted: Can not approve your own pull request");
       expect(review().submittedAs).toBeUndefined();
       expect(review().findings[0]?.postedAs).toEqual({ threadId: "thread-1" });
 

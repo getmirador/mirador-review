@@ -616,7 +616,7 @@ function AnswerStatus({ review, answer }: { review: Review; answer: ReviewAnswer
       </span>
     );
   }
-  if (answer.postError) return <span className="finding-status failed">{answer.postedAs ? answer.postError : `GitHub refused it: ${answer.postError}`}</span>;
+  if (answer.postError) return <span className="finding-status failed">{answer.postError}</span>;
   if (answer.postedAs) return <span className="finding-status posted">On your pending review{answer.resolved && ", conversation resolved"}</span>;
   return null;
 }
@@ -624,7 +624,7 @@ function AnswerStatus({ review, answer }: { review: Review; answer: ReviewAnswer
 function FindingStatus({ review, finding, file }: { review: Review; finding: ReviewFinding; file: ReviewFile | undefined }) {
   if (finding.postedAs) return <span className="finding-status posted">On the pull request</span>;
   if (review.posting && review.postProgress?.currentId === finding.id) return <span className="finding-status posting">Posting…</span>;
-  if (finding.postError) return <span className="finding-status failed">GitHub refused it: {finding.postError}</span>;
+  if (finding.postError) return <span className="finding-status failed">{finding.postError}</span>;
   if (finding.decision === "drop") return <span className="finding-status dropped-note">Stays local</span>;
   if (review.pullRequest && !isCommentable(file, finding.at)) {
     return (
@@ -905,7 +905,7 @@ function PostPanel({ item }: { item: ReviewItem }) {
       )}
       {review.submitFailure && (
         <p className="post-failure" role="alert">
-          The review is still pending, not submitted: {review.submitFailure}
+          {review.submitFailure}
         </p>
       )}
       {!review.posting && review.pendingReviewUrl && review.submittedAs && (

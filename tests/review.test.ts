@@ -410,7 +410,7 @@ describe("posting to the pull request", () => {
     expect(calls.some(({ body }) => body?.query.includes("addPullRequestReview("))).toBe(false);
     expect(outcome.reviewUrl).toBe("https://ghe.example.com/review/mine");
     expect([...outcome.errors.keys()]).toEqual(["finding-1", "finding-3"]);
-    expect(outcome.errors.get("finding-1")).toBe("Line could not be resolved");
+    expect(outcome.errors.get("finding-1")).toBe("GitHub refused it: Line could not be resolved");
   });
 
   const submits = (calls: { body?: any }[]) => calls.filter(({ body }) => body?.query.includes("submitPullRequestReview(")).map(({ body }) => body.variables.input);
@@ -449,13 +449,13 @@ describe("posting to the pull request", () => {
     expect(submits(calls)).toEqual([]);
     expect(outcome.submittedAs).toBeUndefined();
     expect(outcome.reviewUrl).toBe("https://ghe.example.com/review/new");
-    expect(outcome.submitFailure).toBe("Some comments didn't go, so the review stays pending: fix or drop them and post again, or submit it on GitHub.");
+    expect(outcome.submitFailure).toBe("The review is still pending, not submitted: Some comments didn't go, so the review stays pending: fix or drop them and post again, or submit it on GitHub.");
   });
 
   test("keeps the comments it added when GitHub refuses to submit the review", async () => {
     const { gh } = fakeGitHub({ head: "abc", reviews: [], refuseSubmit: "Can not approve your own pull request" });
     const outcome = await postReview(reviewOf("abc"), gh, "approve", "");
-    expect(outcome.submitFailure).toBe("Can not approve your own pull request");
+    expect(outcome.submitFailure).toBe("The review is still pending, not submitted: Can not approve your own pull request");
     expect(outcome.submittedAs).toBeUndefined();
     expect(outcome.reviewUrl).toBe("https://ghe.example.com/review/new");
     expect([...outcome.threadIds.keys()]).toEqual(["finding-1", "finding-3"]);
@@ -531,7 +531,7 @@ describe("posting to the pull request", () => {
       },
       {
         progress: { stage: "comment", postAs: "approve", done: 1, total: 2, failed: 1, currentId: "finding-3", currentLabel: "finding-3" },
-        update: { finding: { id: "finding-1", error: "Line could not be resolved" } },
+        update: { finding: { id: "finding-1", error: "GitHub refused it: Line could not be resolved" } },
       },
     ]);
   });
