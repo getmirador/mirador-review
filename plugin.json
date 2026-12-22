@@ -2,7 +2,7 @@
   "name": "review",
   "title": "Code review",
   "icon": "icon.svg",
-  "version": "1.0.23",
+  "version": "1.0.24",
   "api": 3,
   "canvas": {
     "host": "host.ts",
