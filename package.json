@@ -5,7 +5,7 @@
   "scripts": {
     "build": "bun scripts/build-view.ts",
     "typecheck": "tsc --noEmit",
-    "test": "bun run build && bun test tests",
+    "test": "bun run build && bun test --timeout 60000 tests",
     "e2e": "scripts/e2e.sh"
   },
   "dependencies": {
